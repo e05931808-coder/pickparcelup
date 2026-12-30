@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>PICK PARCEL UP</title>
+<meta name="claude:search" content="공동 택배의 보관 위치를 함께 찾는 웹앱입니다. 위치 확인을 요청하고, 발견한 택배를 제보하고, 검색해서 수령 완료까지 관리합니다. 화이트와 네이비 색상의 게시판형 화면입니다.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;700&display=swap">
+<style>
+:root{--bg:#fff;--card:#fff;--ink:#0d1f43;--mut:#5b6785;--line:#dde3ef;--blue:#1f5fd6;--soft:#eef3fd;--warn:#a34b00;--ok:#13714b;color-scheme:light;box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#0c1428;--card:#131e38;--ink:#eaf0ff;--mut:#9fabca;--line:#2a3757;--blue:#4c84ee;--soft:#1b2a4d;--warn:#f0a257;--ok:#5fcf9f;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#0c1428;--card:#131e38;--ink:#eaf0ff;--mut:#9fabca;--line:#2a3757;--blue:#4c84ee;--soft:#1b2a4d;--warn:#f0a257;--ok:#5fcf9f;color-scheme:dark}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 'IBM Plex Sans KR',system-ui,sans-serif;word-break:keep-all;overflow-wrap:anywhere}
+header,main{max-width:860px;margin:auto;padding:14px 16px}
+.brand{font-size:20px;font-weight:700;color:var(--ink);text-decoration:none}
+nav{display:flex;gap:6px;overflow-x:auto;margin-top:8px}
+nav a{white-space:nowrap;padding:6px 12px;border-radius:8px;color:var(--mut);text-decoration:none}
+nav a.on{background:var(--soft);color:var(--ink);font-weight:700}
+h1{font-size:28px;margin:8px 0 14px}h2{font-size:18px;margin:26px 0 8px}
+input,select,textarea,button{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+input,select,textarea{width:100%}label{display:block;margin:12px 0 4px;font-weight:500}
+button{cursor:pointer}button.p{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:700}
+button.on{background:var(--blue);color:#fff}
+:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.row input{flex:1;min-width:160px;width:auto}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin:8px 0;box-shadow:0 2px 8px #0d1f430d}
+.top{display:flex;justify-content:space-between;gap:10px}
+.where{background:var(--soft);border-left:5px solid var(--blue);padding:8px 12px;margin:8px 0;font-size:21px;font-weight:700}
+.st{white-space:nowrap;font-size:14px;font-weight:700;color:var(--blue)}.unknown{color:var(--warn)}.done{color:var(--ok)}
+small{color:var(--mut)}
+.stats{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}.stats div{border-top:3px solid var(--blue);padding-top:6px}.stats b{display:block;font-size:26px}
+.lockers{display:grid;grid-template-columns:repeat(6,1fr);gap:4px}.lockers button{padding:9px 0}
+#msg{position:fixed;left:16px;right:16px;bottom:0;margin:0 auto 16px;max-width:500px;background:var(--ink);color:var(--bg);padding:12px;border-radius:10px;display:none}
+</style>
+</head>
+<body>
+<header><a class="brand" href="#home">PICK PARCEL UP</a><nav id="nav"></nav></header>
+<main><div id="alerts"></div><div id="view">불러오는 중입니다.</div></main>
+<div id="msg" role="status"></div>
+<script>
+const $=s=>document.querySelector(s),view=$('#view');
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const ST={delivered:'배송 완료',unknown:'위치 확인 필요',reported:'위치 제보 완료',done:'수령 완료'};
+const PAGES={home:'홈',search:'검색',request:'위치 요청',report:'위치 제보',activity:'활동 내역',admin:'관리'};
+let db,me=null,admin=false,canWrite=true,list=[],q='',target='',loc='',page='home',busy=false,loaded=false;
+const mask=n=>{n=n.trim();if(n.includes('*'))return n;return n.length<3?n.slice(0,1)+'*':n[0]+'*'.repeat(n.length-2)+n.slice(-1)};
+const when=t=>new Date(t).toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
+const say=t=>{const f=$('#req,#rep');if(f){const n=f.querySelector('[role=alert]')||f.appendChild(document.createElement('p'));n.setAttribute('role','alert');n.textContent=t}const m=$('#msg');m.textContent=t;m.style.display='block';clearTimeout(say.h);say.h=setTimeout(()=>m.style.display='none',4000)};
+const active=()=>list.filter(p=>p.status!=='done');
+const match=(p,s)=>{s=s.trim().toLowerCase();return !s||p.name===mask(s)||(p.name+' '+p.feat+' '+(p.loc||'')).toLowerCase().includes(s)};
+
+function card(p,manage){
+ const mine=me&&p.by===me, own=mine||admin, open=p.status!=='done';
+ const b=(a,t)=>`<button data-a="${a}" data-id="${esc(p.id)}">${t}</button>`;
+ return `<div class="card"><div class="top"><b>${esc(p.name)} 님 택배</b><span class="st ${esc(p.status)}">${ST[p.status]||''}</span></div>
+ <div>${esc(p.feat||'특징 미입력')}</div>${p.note?`<small>${esc(p.note)}</small>`:''}
+ ${p.loc?`<div class="where">${esc(p.loc)}</div>`:''}
+ <small>${when(p.at)} 갱신${mine?', 내가 등록함':''}${p.flags?', 신고 '+Number(p.flags)+'건':''}</small>
+ <div class="row">${open?b('tip',p.loc?'위치 수정':'위치 알려주기'):''}${open&&p.loc?b('flag','잘못된 위치 신고'):''}
+ ${open&&p.status!=='unknown'?b('lost','거기에 없어요'):''}${open&&own?b('done','수령했어요'):''}${(own&&manage)||admin?b('del','삭제'):''}</div></div>`}
+const cards=(a,empty,m)=>a.length?a.map(p=>card(p,m)).join(''):`<p><small>${empty}</small></p>`;
+const searchBox=`<form id="sf" class="row"><input id="q" aria-label="택배 검색" placeholder="수령인 이름 또는 택배 특징"><button class="p">검색</button></form>`;
+const results=()=>{const r=list.filter(p=>match(p,q));return cards(r,'일치하는 택배가 없습니다. 위치 확인을 요청해 보세요.',1)+`<p><a href="#request"><button>위치 확인 요청하기</button></a></p>`};
+
+function form(isReport){
+ const opts=active().map(p=>`<option value="${esc(p.id)}" ${p.id===target?'selected':''}>${esc(p.name)} / ${esc(p.feat||'특징 미입력')}</option>`).join('');
+ return `<h1>${isReport?'위치 제보':'위치 확인 요청'}</h1><form id="${isReport?'rep':'req'}" novalidate>
+ ${isReport?`<label for="tg">어떤 택배인가요?</label><select id="tg"><option value="">새로 발견한 택배</option>${opts}</select>`:''}
+ <div id="who" ${isReport&&target?'hidden':''}><label for="nm">수령인 이름</label><input id="nm" maxlength="20" autocomplete="off"><small>이름은 가운데를 가려서 저장합니다.</small>
+ <label for="ft">택배 특징 (선택)</label><input id="ft" maxlength="80" placeholder="예: 갈색 중간 상자, 파란 테이프"></div>
+ ${isReport?`<label>번호 보관함</label><div class="lockers">${Array.from({length:30},(_,i)=>`<button type="button" data-loc="${i+1}번 보관함">${i+1}</button>`).join('')}</div>
+ <p><button type="button" data-loc="바닥">바닥</button></p>
+ <div class="where" id="pick">위치를 선택하세요</div>`:`<label for="ss">배송 상태</label><select id="ss"><option value="unknown">위치 확인 필요</option><option value="delivered">배송 완료 알림만 받음</option></select>`}
+ <label for="nt">추가 설명 (선택)</label><textarea id="nt" maxlength="200" rows="2"></textarea>
+ <p><button class="p">${isReport?'위치 제보 등록':'요청 등록'}</button></p></form>`}
+
+function render(){
+ loc='';const a=active(),n=s=>list.filter(p=>p.status===s).length,need=a.filter(p=>p.status!=='reported');
+ $('#nav').innerHTML=Object.entries(PAGES).filter(([k])=>k!=='admin'||admin).map(([k,v])=>`<a href="#${k}" class="${k===page?'on':''}">${v}</a>`).join('');
+ let h='';
+ if(page==='home')h=`<h1>찾고, 확인하고, 가져가세요!</h1>${searchBox}<p class="row"><a href="#request"><button class="p">택배 위치 찾기 요청</button></a><a href="#report"><button>발견한 택배 등록</button></a></p>
+ <div class="stats">${[['확인 필요',need.length],['위치 제보',n('reported')]].map(([t,v])=>`<div><b>${v}</b><small>${t}</small></div>`).join('')}</div>
+ <h2>아직 못 찾은 택배</h2>${cards(need.slice(0,5),'찾는 택배가 없습니다.')}<h2>최근 발견</h2>${cards(a.filter(p=>p.loc).slice(0,5),'등록된 발견 기록이 없습니다.')}`;
+ else if(page==='search')h=`<h1>택배 검색</h1>${searchBox}<div id="res">${results()}</div>`;
+ else if(page==='request')h=form(false);
+ else if(page==='report')h=form(true);
+ else if(page==='activity'){const ev=list.flatMap(p=>(p.log||[]).map(l=>({...l,p}))).sort((x,y)=>y.t-x.t).slice(0,50);
+  h=`<h1>활동 내역</h1>${ev.map(e=>`<div class="card"><b>${esc(e.text)}</b><div>${esc(e.p.name)} / ${esc(e.p.feat||'특징 미입력')}</div><small>${when(e.t)}</small></div>`).join('')||'<p>아직 활동이 없습니다.</p>'}<h2>수령 완료 보관함</h2>${cards(list.filter(p=>p.status==='done'),'완료된 기록이 없습니다.',1)}`}
+ else if(admin){const key=p=>p.name+'|'+p.feat.replace(/\s/g,''),c={};a.forEach(p=>c[key(p)]=(c[key(p)]||0)+1);
+  h=`<h1>관리 대시보드</h1><div class="stats">${[['미해결',need.length],['위치 제보',list.filter(p=>(p.log||[]).some(l=>l.text.startsWith('위치 제보'))).length]].map(([t,v])=>`<div><b>${v}</b><small>${t}</small></div>`).join('')}</div>
+  <h2>신고된 제보</h2>${cards(list.filter(p=>p.flags),'신고가 없습니다.',1)}<h2>중복 의심 기록</h2>${cards(a.filter(p=>c[key(p)]>1),'중복이 없습니다.',1)}`}
+ else h='<p>관리자만 볼 수 있습니다.</p>';
+ view.innerHTML=h;
+ if($('#q'))$('#q').value=q;
+ alerts();
+}
+function alerts(){const m=active().filter(p=>me&&p.by===me&&p.req&&p.status==='reported');
+ $('#alerts').innerHTML=(canWrite?'':'<div class="card">지금은 보기만 가능합니다. 등록 권한은 페이지 소유자에게 요청하세요.</div>')+m.map(p=>`<div class="where">알림: 내 택배(${esc(p.feat||'특징 미입력')})가 ${esc(p.loc)}에 있다는 제보가 왔습니다.</div>`).join('')}
+
+async function save(id,data,done){
+ if(busy)return false;busy=true;
+ try{const c=db.collection('parcels');if(data===null)await c.doc(id).delete();else if(id)await c.doc(id).update(data);else await c.doc('p'+Date.now()+Math.random().toString(36).slice(2,7)).set(data);say(done);return true}
+ catch(e){say('저장하지 못했습니다. 쓰기 권한과 연결을 확인하세요.');return false}
+ finally{busy=false}}
+const logged=(p,text)=>[...(p?.log||[]),{t:Date.now(),text}].slice(-20);
+
+const go=k=>{page=k;if(k!=='report')target='';render();scrollTo(0,0)};
+document.addEventListener('click',async e=>{
+ const l=e.target.closest('a[href^="#"]');if(l){e.preventDefault();go(l.getAttribute('href').slice(1));return}
+ const b=e.target.closest('button');if(!b||!loaded)return;
+ if(b.dataset.loc){loc=b.dataset.loc;document.querySelectorAll('[data-loc]').forEach(x=>x.classList.toggle('on',x===b));$('#pick').textContent=loc;return}
+ const f=b.closest('form');if(f&&b.classList.contains('p')){e.preventDefault();f.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));return}
+ const {a,id}=b.dataset,p=list.find(x=>x.id===id);if(!a||!p)return;
+ const up=(d,t)=>save(id,{...d,at:Date.now(),log:logged(p,t)},t);
+ if(a==='tip'){target=id;go('report')}
+ if(a==='done')up({status:'done'},'수령 완료');
+ if(a==='lost')up({status:'unknown',loc:''},'위치 확인 필요로 변경');
+ if(a==='flag')up({flags:(p.flags||0)+1},'잘못된 위치 신고');
+ if(a==='del'){if(b.dataset.sure)save(id,null,'삭제했습니다');else{b.dataset.sure=1;b.textContent='한 번 더 누르면 삭제'}}
+});
+document.addEventListener('input',e=>{
+ if(e.target.id==='q'){q=e.target.value;if($('#res'))$('#res').innerHTML=results()}
+ if(e.target.id==='tg'){target=e.target.value;$('#who').hidden=!!target}
+});
+document.addEventListener('submit',async e=>{
+ e.preventDefault();const f=e.target.id;
+ if(f==='sf'){q=$('#q').value;go('search');return}
+ if(!loaded){say('아직 저장소에 연결되지 않았습니다.');return}
+ const rep=f==='rep',p=rep&&list.find(x=>x.id===target),nt=$('#nt').value.trim();
+ const nm=$('#nm').value.trim(),ft=$('#ft').value.trim();
+ if(!p&&nm.length<2)return say('이름을 두 글자 이상 입력하세요.');
+ if(rep&&!loc)return say('보관 위치를 선택하세요.');
+ if(!p){const words=ft.split(/\s+/),dup=active().find(x=>x.name===mask(nm)&&(!ft||!x.feat||words.filter(w=>x.feat.includes(w)).length>=Math.min(2,words.length)));
+  if(dup&&e.target.dataset.dup!==dup.id){e.target.dataset.dup=dup.id;
+   if(rep){target=dup.id;$('#tg').value=dup.id;$('#who').hidden=true;return say('비슷한 기록에 연결했습니다. 확인 후 다시 등록하세요.')}
+   return say('비슷한 기록이 있습니다. 검색에서 확인하거나, 다시 누르면 새로 등록합니다.')}}
+ const now=Date.now();
+ const ok=p?await save(p.id,{status:'reported',loc,note:nt||p.note||'',flags:0,at:now,log:logged(p,'위치 제보: '+loc)},'위치를 제보했습니다')
+  :await save('',{name:mask(nm),feat:ft,note:nt,by:me,req:!rep,flags:0,at:now,status:rep?'reported':$('#ss').value,loc:rep?loc:'',log:logged(null,rep?'위치 제보: '+loc:'위치 확인 요청')},rep?'발견 기록을 등록했습니다':'요청을 등록했습니다');
+ if(ok){target='';q='';go('home');say('등록했습니다. 아래 목록에서 확인하세요.')}
+});
+function route(){page=location.hash.slice(1);if(!PAGES[page])page='home';if(page!=='report')target='';render()}
+addEventListener('hashchange',route);
+
+// 단독 실행용: 이 브라우저에만 저장
+let data={},emit;
+try{data=JSON.parse(localStorage.getItem('ppu'))||{}}catch(e){}
+const commit=()=>{try{localStorage.setItem('ppu',JSON.stringify(data))}catch(e){say('이 브라우저에는 저장되지 않아 새로고침하면 사라집니다.')}emit()};
+db={collection:()=>({
+ doc:id=>({set:async v=>{data[id]=v;commit()},update:async v=>{data[id]={...data[id],...v};commit()},delete:async()=>{delete data[id];commit()}}),
+ onSnapshot:f=>{emit=()=>f({docs:Object.entries(data).map(([id,v])=>({id,data:()=>v}))});emit()}})};
+me='local';admin=true;
+route();
+db.collection('parcels').onSnapshot(s=>{list=s.docs.map(d=>({...d.data(),id:d.id})).sort((x,y)=>y.at-x.at);loaded=true;
+ if(page!=='request'&&page!=='report'&&page!=='search')render();else{if($('#res'))$('#res').innerHTML=results();alerts()}});
+render();
+</script>
+</body>
+</html>
